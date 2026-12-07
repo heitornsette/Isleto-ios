@@ -301,17 +301,17 @@ public struct WorkoutStore: Sendable {
     // MARK: Workouts
 
     /// The running workout, if any (the newest one, if two devices left one open).
-    public func activeWorkout() throws -> Workout? {
+    public func activeWorkout(calendar: Calendar = .current) throws -> Workout? {
         try database.read { db in
             guard let id = try Int64.fetchOne(
                 db, sql: "SELECT id FROM workouts WHERE finished_at = '' ORDER BY started_at DESC, id DESC LIMIT 1"
             ) else { return nil }
-            return try Self.workout(db, id: id)
+            return try Self.workout(db, id: id, calendar: calendar)
         }
     }
 
-    public func workout(id: Int64) throws -> Workout? {
-        try database.read { try Self.workout($0, id: id) }
+    public func workout(id: Int64, calendar: Calendar = .current) throws -> Workout? {
+        try database.read { try Self.workout($0, id: id, calendar: calendar) }
     }
 
     /// Starts a workout, from a plan or empty. The plan's sets come filled with what was
