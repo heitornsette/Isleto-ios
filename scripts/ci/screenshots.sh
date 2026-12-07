@@ -84,6 +84,8 @@ sleep 4
 shot 14-descanso-dynamic-island
 launch --demo-tab-workouts --demo-exercise
 shot 15-exercicio-historico
+launch --demo-tab-workouts --demo-finished
+shot 17-treino-finalizado
 xcrun simctl ui "$udid" appearance dark || true
 launch --demo-tab-habits
 shot 09-habitos-escuro
