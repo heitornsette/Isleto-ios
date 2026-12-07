@@ -339,7 +339,8 @@ final class WorkoutStoreTests: XCTestCase {
         let sets = try XCTUnwrap(store.workout(id: workout)?.blocks.first?.sets)
         try store.setDone(id: sets[0].id, true, now: TestTime.date(2026, 11, 10, 7, 30), calendar: calendar)
         XCTAssertTrue(try store.finishWorkout(id: workout, now: TestTime.date(2026, 11, 10, 20), calendar: calendar))
-        let saved = try XCTUnwrap(store.workout(id: workout))
+        let saved = try XCTUnwrap(store.workout(id: workout, calendar: calendar))
+        XCTAssertEqual(saved.startedAt, TestTime.date(2026, 11, 10, 7))
         XCTAssertEqual(saved.finishedAt, TestTime.date(2026, 11, 10, 7, 30))
         XCTAssertEqual(try store.history(calendar: calendar).first?.duration, 30 * 60)
     }
