@@ -136,6 +136,15 @@ public struct WorkoutPlan: Identifiable, Equatable, Sendable {
     public var notes: String
     public var sortOrder: Int
     public var exercises: [PlanExercise]
+    /// Start of the last finished workout made from this plan. Nil if it was never done.
+    public var lastDone: Date?
+
+    public var totalSets: Int { exercises.reduce(0) { $0 + $1.sets } }
+
+    /// A guess of how long the plan takes: each set is its rest plus the time under the bar.
+    public var estimatedSeconds: Int {
+        exercises.reduce(0) { $0 + $1.sets * ($1.restSeconds + WorkoutRules.secondsPerSet) }
+    }
 }
 
 /// One set of a workout.
@@ -149,6 +158,25 @@ public struct WorkoutSet: Identifiable, Equatable, Sendable {
     public var done: Bool
 
     public var volume: Double { Double(reps) * weight }
+    public var estimatedMax: Double { WorkoutRules.estimatedMax(reps: reps, weight: weight) }
+}
+
+/// Why a done set is a record of its exercise.
+public enum SetRecord: Equatable, Sendable {
+    /// Heavier than every set before.
+    case weight
+    /// Not heavier, but more reps at the weight: a higher estimated one-rep max.
+    case estimatedMax
+    /// No weight (body weight): more reps than ever.
+    case reps
+}
+
+/// What to try in an exercise today, from what was done last time.
+public enum Progression: Equatable, Sendable {
+    /// Every set reached the top of the plan's reps: add weight.
+    case addWeight
+    /// Same weight, more reps.
+    case addReps
 }
 
 /// What a set was the last time: shown next to the set to beat.
@@ -175,8 +203,17 @@ public struct WorkoutBlock: Identifiable, Equatable, Sendable {
     public var previous: [PreviousSet]
     /// Heaviest done set of the other finished workouts. Nil the first time.
     public var record: Double?
+    /// Highest estimated one-rep max of the other finished workouts. Nil the first time.
+    public var bestEstimatedMax: Double?
+    /// The plan's reps text ("8-12"). Empty when the exercise is not from the plan.
+    public var targetReps: String
+    /// The exercise's own notes (machine setting, grip).
+    public var notes: String
 
     public var id: Int64 { exerciseID }
+    public var doneSets: Int { sets.filter(\.done).count }
+    public var isComplete: Bool { !sets.isEmpty && sets.allSatisfy(\.done) }
+    public var progression: Progression? { WorkoutRules.progression(previous: previous, targetReps: targetReps) }
 }
 
 /// A workout session. `finishedAt` is nil while it runs.
@@ -196,11 +233,14 @@ public struct Workout: Identifiable, Equatable, Sendable {
     public var volume: Double {
         blocks.reduce(0) { total, block in total + block.sets.filter(\.done).reduce(0) { $0 + $1.volume } }
     }
+    /// Done sets over all sets, 0...1.
+    public var progress: Double { totalSets == 0 ? 0 : Double(doneSets) / Double(totalSets) }
 }
 
 /// A finished workout, for the history list.
 public struct WorkoutSummary: Identifiable, Equatable, Sendable {
     public let id: Int64
+    public let planID: Int64?
     public let name: String
     public let startedAt: Date
     public let finishedAt: Date
@@ -220,6 +260,12 @@ public struct ExerciseHistory: Equatable, Sendable {
 
         public var id: Int64 { workoutID }
         public var bestWeight: Double { sets.map(\.weight).max() ?? 0 }
+        /// Sum of reps x kg.
+        public var volume: Double { sets.reduce(0) { $0 + Double($1.reps) * $1.weight } }
+        public var bestEstimatedMax: Double {
+            sets.map { WorkoutRules.estimatedMax(reps: $0.reps, weight: $0.weight) }.max() ?? 0
+        }
+        public var bestReps: Int { sets.map(\.reps).max() ?? 0 }
     }
 
     public let entries: [Entry]
@@ -230,12 +276,135 @@ public struct ExerciseHistory: Equatable, Sendable {
 
     /// Heaviest done set ever.
     public var record: Double? { entries.map(\.bestWeight).max() }
+    /// Highest estimated one-rep max ever.
+    public var bestEstimatedMax: Double? { entries.map(\.bestEstimatedMax).max() }
+    /// Highest volume in one workout.
+    public var bestVolume: Double? { entries.map(\.volume).max() }
+    /// Most reps in one set.
+    public var bestReps: Int? { entries.map(\.bestReps).max() }
+    /// True when every set had no weight (a body weight exercise).
+    public var isBodyWeight: Bool { !entries.isEmpty && (record ?? 0) == 0 }
+}
+
+/// An exercise whose heaviest set in a workout beat every workout before it.
+public struct WorkoutRecord: Identifiable, Equatable, Sendable {
+    public let exerciseID: Int64
+    public let name: String
+    public let weight: Double
+    /// Heaviest set before that workout.
+    public let before: Double
+
+    public var id: Int64 { exerciseID }
+}
+
+/// One week (Monday to Sunday) of finished workouts.
+public struct WorkoutWeek: Identifiable, Equatable, Sendable {
+    public let start: Day
+    public let workouts: Int
+    public let volume: Double
+
+    public var id: Int { start.number }
+}
+
+/// Numbers of the "Treino" tab's summary.
+public struct WorkoutStats: Equatable, Sendable {
+    /// The last weeks, oldest first; the last one is the current week.
+    public let weeks: [WorkoutWeek]
+    /// Weeks in a row with a workout.
+    public let streakWeeks: Int
+    /// Finished workouts, ever.
+    public let total: Int
+
+    public static let empty = WorkoutStats(weeks: [], streakWeeks: 0, total: 0)
+
+    public var thisWeek: WorkoutWeek? { weeks.last }
+}
+
+/// Done sets of a muscle group in a period.
+public struct MuscleLoad: Identifiable, Equatable, Sendable {
+    public let muscle: Muscle
+    public let sets: Int
+
+    public var id: String { muscle.rawValue }
 }
 
 public enum WorkoutRules {
+    /// Seconds a set takes, without the rest: for the plan's estimated duration.
+    public static let secondsPerSet = 40
+
     /// First number of a reps text ("8-12" -> 8). 10 when there is none.
     public static func targetReps(_ text: String) -> Int {
         let digits = text.drop { !$0.isNumber }.prefix { $0.isNumber }
         return Int(digits).map { max(0, $0) } ?? 10
+    }
+
+    /// The reps a text asks for: "8-12" and "8 a 12" -> 8...12, "10" -> 10...10. Nil when
+    /// it has no number ("até a falha").
+    public static func repRange(_ text: String) -> ClosedRange<Int>? {
+        var numbers: [Int] = []
+        var current = ""
+        for character in text {
+            if character.isASCII, character.isNumber {
+                current.append(character)
+            } else if !current.isEmpty {
+                numbers.append(Int(current) ?? 0)
+                current = ""
+            }
+        }
+        if !current.isEmpty {
+            numbers.append(Int(current) ?? 0)
+        }
+        guard let first = numbers.first else { return nil }
+        let second = numbers.count > 1 ? numbers[1] : first
+        return min(first, second)...max(first, second)
+    }
+
+    /// One-rep max estimated from a set (Epley): weight x (1 + reps / 30). One rep is the
+    /// weight itself. 0 with no weight or no reps.
+    public static func estimatedMax(reps: Int, weight: Double) -> Double {
+        guard weight > 0, reps > 0 else { return 0 }
+        return reps == 1 ? weight : weight * (1 + Double(reps) / 30)
+    }
+
+    /// Double progression: when every set of last time reached the top of the plan's reps,
+    /// add weight; else add reps. Nil without a plan target, without a last time, or for
+    /// sets with no weight.
+    public static func progression(previous: [PreviousSet], targetReps: String) -> Progression? {
+        guard !previous.isEmpty, let range = repRange(targetReps) else { return nil }
+        guard previous.allSatisfy({ $0.weight > 0 }) else { return nil }
+        return previous.allSatisfy { $0.reps >= range.upperBound } ? .addWeight : .addReps
+    }
+
+    /// The plan to do next: the one after the plan done last, in the list's order (the first
+    /// when none was done). Plans with no exercise do not count. Nil with fewer than two.
+    public static func nextPlan(_ plans: [WorkoutPlan]) -> Int64? {
+        let usable = plans.filter { !$0.exercises.isEmpty }
+        guard usable.count > 1 else { return nil }
+        var last: Int?
+        var lastDate = Date.distantPast
+        for (index, plan) in usable.enumerated() {
+            if let date = plan.lastDone, date > lastDate {
+                last = index
+                lastDate = date
+            }
+        }
+        guard let last else { return usable[0].id }
+        return usable[(last + 1) % usable.count].id
+    }
+
+    /// Weeks in a row with a workout, ending this week. While this week has none yet, the
+    /// streak of last week still counts.
+    public static func weekStreak(days: Set<Day>, today: Day) -> Int {
+        let weeks = Set(days.map { $0.startOfWeek.number })
+        var week = today.startOfWeek.number
+        if !weeks.contains(week) {
+            week -= 7
+        }
+        var count = 0
+        while weeks.contains(week) {
+            count += 1
+            week -= 7
+        }
+        return count
     }
 }

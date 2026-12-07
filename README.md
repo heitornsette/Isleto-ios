@@ -11,7 +11,7 @@ Tudo é gratuito: não há Mac. O código é editado no Windows, compilado no Gi
 > "custom entitlements" faria isso). Sem App Group, o app e o widget não compartilham dados.
 > Por isso a instalação usa o iloader.
 
-## Estado atual: aba Hábitos
+## Estado atual: aba Treino
 
 - **Marco 1 (concluído em 17/11/2026)**: teste de viabilidade. O app compila sem Mac, instala
   com Apple ID gratuito (pelo iloader), e o app e o widget compartilham dados pelo App Group.
@@ -32,7 +32,46 @@ Tudo é gratuito: não há Mac. O código é editado no Windows, compilado no Gi
   - Ícone do app: o mascote do Isleto (`App/Assets.xcassets`, copiado de
     `assets/icon` do desktop). O mascote sem fundo fica guardado para uso futuro.
 
-Treinos, pausas do pomodoro, timers avulsos e a sincronização com o desktop ficam para depois.
+- **Nuvem (concluída em 19/11/2026)**: sincroniza hábitos, categorias, água, foco e treinos com
+  o desktop pelo `isleto-cloud`.
+- **Aba Treino (em teste)**, para academia:
+  - **Resumo**: a semana atual (segunda a domingo) com os dias treinados, o volume da semana, a
+    sequência de semanas seguidas com treino, um gráfico de treinos das últimas 8 semanas e as
+    séries feitas por grupo muscular nos últimos 7 dias.
+  - **Fichas** (Treino A, B, C…): exercícios em ordem, com séries, repetições (como `8-12`) e
+    descanso de cada um, e anotações. Cada ficha mostra o total de séries, a duração estimada e
+    há quanto tempo foi feita. Com duas ou mais fichas, a seguinte à última feita aparece como
+    **Próximo**. Segurar o dedo numa ficha abre Editar, **Duplicar** e Apagar.
+  - **Treino**: a partir de uma ficha, livre ou **repetindo** um treino do histórico. Cada série
+    tem carga (kg) e repetições; ao lado aparece o que foi feito da última vez (tocar ali copia
+    os valores), e as séries já vêm preenchidas com esses valores. Uma barra mostra o progresso,
+    a tela não apaga durante o treino, e o menu de cada exercício move ele para cima ou para
+    baixo. O exercício mostra a meta de repetições da ficha e as anotações dele.
+  - **Recordes**: concluir uma série acima da maior carga já feita avisa **Novo recorde**. Com a
+    mesma carga e mais repetições, avisa **Melhor marca** (1RM estimado pela fórmula de Epley:
+    carga × (1 + repetições ÷ 30)). Em exercício sem carga, vale o número de repetições. O
+    mesmo recorde não é avisado duas vezes no mesmo treino.
+  - **Progressão**: quando todas as séries da última vez chegaram ao topo das repetições da
+    ficha (12 em `8-12`), o exercício sugere aumentar a carga.
+  - **Descanso**: concluir uma série começa a contagem (o da ficha, ou 90 s), com −15 s, +15 s
+    e Pular. Aparece na Dynamic Island e na tela bloqueada, e uma notificação local avisa o fim.
+    Depois da última série do treino não há descanso.
+  - **Finalizar** descarta as séries não marcadas; um treino sem nenhuma série feita é
+    descartado. Só um treino fica em andamento por vez; dá para minimizar e voltar. Um treino
+    esquecido aberto, finalizado mais de 3 horas depois da última série, termina na hora dessa
+    série. Ao finalizar, abre o resumo do treino.
+  - **Treino finalizado**: duração, exercícios, séries e volume (soma de repetições × kg), a
+    diferença de volume para o treino anterior da mesma ficha, os recordes batidos nele, e os
+    botões Renomear, **Repetir treino** e Apagar.
+  - **Histórico**: os últimos treinos na aba, por mês, e a lista completa com busca em
+    **Ver todos**. Cada exercício tem as melhores marcas (carga, 1RM estimado, volume,
+    repetições), um gráfico por treino (carga, 1RM estimado ou volume) e as séries anteriores.
+  - **Exercícios**: catálogo com 51 exercícios em português, por grupo muscular, e os seus
+    próprios. Um exercício com histórico, ao ser removido, só some da lista; ele fica em
+    **Removidos**, de onde pode ser restaurado.
+  - O desktop guarda e sincroniza os treinos, mas ainda não tem tela de treino.
+
+Pausas do pomodoro e timers avulsos ficam para depois.
 
 ## Estrutura
 
@@ -42,7 +81,7 @@ Treinos, pausas do pomodoro, timers avulsos e a sincronização com o desktop fi
 | `App/` | App SwiftUI e `Isleto.entitlements`. |
 | `Widgets/` | Extensão única com o widget e a Live Activity, e `IsletoWidgets.entitlements`. |
 | `Shared/` | Código compilado no app e na extensão (App Intent, dados da Live Activity, acesso ao banco). |
-| `Packages/IsletoCore/` | Swift Package com a lógica (esquema, água, foco, hábitos, sequências, lembretes, App Group) e os testes. |
+| `Packages/IsletoCore/` | Swift Package com a lógica (esquema, água, foco, hábitos, sequências, lembretes, treinos, sincronização, App Group) e os testes. |
 | `scripts/ci/` | Scripts usados pelo workflow. |
 | `.github/workflows/ci.yml` | Workflow do GitHub Actions. |
 
@@ -66,7 +105,14 @@ Treinos, pausas do pomodoro, timers avulsos e a sincronização com o desktop fi
   senha não fica guardada; o endereço, a chave e a sessão ficam no Keychain. O app sincroniza ao
   abrir e alguns segundos depois de cada mudança, e recarrega as telas e o widget quando chegam
   mudanças do desktop. O motor (`SyncEngine`) e o cliente (`SupabaseClient`) ficam no IsletoCore,
-  com testes contra um servidor falso.
+  com testes contra um servidor falso. O app só envia as tabelas que o servidor já tem (as
+  chaves da resposta do `sync_pull`): se a migração da nuvem ainda não foi publicada, as linhas
+  novas esperam no aparelho, sem se perder.
+- **Treinos (migração v7)**: tabelas `exercises`, `workout_plans`, `workout_plan_exercises`,
+  `workouts` e `workout_sets`, iguais no desktop e na nuvem, com as colunas de sincronização da
+  v6. As referências entre elas viajam como o uuid da linha pai. Os exercícios do catálogo têm
+  um uuid fixo, então dois aparelhos que adicionam o mesmo exercício gravam a mesma linha. O
+  descanso em andamento é do aparelho (fica no `UserDefaults`) e não sincroniza.
 - **Sequência de hábitos**: conta dias seguidos. Se hoje ainda não foi marcado, a sequência de
   ontem continua valendo até o fim do dia. A regra é a mesma do desktop, com os mesmos testes.
 - **Sem push (APNs)**: a conta gratuita não tem push. A Live Activity só se atualiza sozinha com
@@ -134,6 +180,13 @@ commit ou workflow: o repositório é público.
    - `06-foco-ativo.png` e `07-dynamic-island.png`: o foco no app e na Dynamic Island.
    - `08-diagnostico-e-widget.png`: o diagnóstico (App Group **OK**) e a prévia do widget.
    - `09-habitos-escuro.png` e `10-habito-detalhe-escuro.png`: o modo escuro.
+   - `11-treino.png`: a aba Treino com fichas e histórico de exemplo.
+   - `12-ficha.png`: uma ficha aberta para edição.
+   - `13-treino-em-andamento.png` e `14-descanso-dynamic-island.png`: um treino com duas séries
+     feitas e o descanso no app e na Dynamic Island.
+   - `15-exercicio-historico.png`: as melhores marcas, o gráfico e o histórico de um exercício.
+   - `17-treino-finalizado.png`: o resumo de um treino finalizado.
+   - `16-treino-escuro.png`: o treino em andamento no modo escuro.
    - `modo-de-build.txt`: como o app foi assinado para o simulador. Se disser "sem assinatura",
      um App Group com falha **nas capturas** não indica falha no iPhone.
 
@@ -178,7 +231,7 @@ bloqueou o SMS por excesso de tentativas. Pare de tentar e espere algumas horas.
 Faça na ordem e anote o primeiro passo que falhar:
 
 1. O ícone do app na Tela de Início é o mascote. Abra o **Isleto**. Na aba **Hoje**, toque no
-   estetoscópio (**Diagnóstico**) e confira **App Group: OK** e "esquema v5". Feche com **OK**.
+   estetoscópio (**Diagnóstico**) e confira **App Group: OK** e "esquema v7". Feche com **OK**.
 2. **Água e foco** (aba Hoje): **+250 ml** soma e **Desfazer** tira. **Iniciar foco** mostra o
    tempo na Dynamic Island; **Cancelar foco** tira.
 3. **Hábito Sim/Não** (aba Hábitos, **+**): crie "Ler", escolha ícone e cor, **Salvar**. No
@@ -200,6 +253,27 @@ Faça na ordem e anote o primeiro passo que falhar:
     menu **…** da lista, **Arquivados** traz de volta e **Reordenar** muda a ordem.
 11. **Widget**: remova o widget antigo e adicione de novo o **Hoje** (médio). Ele mostra a semana
     de até 4 hábitos; tocar numa linha registra hoje, e o app mostra a mudança.
+12. **Ficha** (aba Treino, **+**): crie "Treino A". **Adicionar exercício**, escolha "Supino
+    reto" no catálogo. Toque nele e mude para 4 séries, `8-12`, descanso de 1 min. **Salvar**.
+13. **Treino**: **Iniciar treino**. As 4 séries aparecem com 8 repetições. Digite a carga da
+    primeira série e toque no check: a série fica verde e o descanso começa embaixo, com a
+    contagem também na Dynamic Island. Teste **+15** e **Pular**.
+14. **Descanso com o app fechado**: conclua outra série e bloqueie o iPhone. A contagem aparece na
+    tela bloqueada, e no fim chega a notificação "Descanso acabou".
+15. **Finalizar**: toque em **Finalizar**. O aviso diz quantas séries não marcadas serão
+    removidas. Abre o resumo do treino; ele aparece no **Histórico** e o dia de hoje fica marcado
+    em **Esta semana**.
+16. **Segunda vez**: inicie o mesmo treino. As séries vêm com a carga e as repetições da primeira
+    vez, na coluna **Anterior**. Conclua uma série com mais carga: aparece **Novo recorde**. Com
+    a mesma carga e mais repetições: **Melhor marca**. Ao finalizar, o resumo mostra o recorde e
+    a diferença de volume para o treino anterior.
+17. **Fichas e repetir**: crie uma segunda ficha. A ficha seguinte à última feita mostra
+    **Próximo**. Segure o dedo numa ficha e toque em **Duplicar**. No histórico, abra um treino e
+    toque em **Repetir treino**: começa um treino com os mesmos exercícios.
+18. **Nuvem**: antes, publique a migração de treinos no `isleto-cloud` (workflow de deploy).
+    Com a nuvem conectada, finalize um treino e toque em **Sincronizar agora** (tela Nuvem). No
+    painel do Supabase, **Table Editor > workouts** mostra o treino. Sem a migração publicada, os
+    treinos esperam no iPhone e sobem depois.
 
 ### 8. Renovar a cada 7 dias
 
