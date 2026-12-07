@@ -1,16 +1,20 @@
 import IsletoCore
 import SwiftUI
+import UIKit
 
 /// The workout in progress: each exercise with its sets (kg, reps, done), the rest
 /// countdown after a done set, and finishing.
 struct ActiveWorkoutView: View {
     let model: WorkoutsModel
     let workoutID: Int64
+    /// The workout was finished and kept (it had a done set).
+    let onFinished: (Int64) -> Void
 
     @State private var picking = false
     @State private var confirmingFinish = false
     @State private var confirmingDiscard = false
     @State private var historyOf: WorkoutID?
+    @State private var notes = ""
     @FocusState private var focused: SetField?
     @Environment(\.dismiss) private var dismiss
     private var rest: RestTimer { RestTimer.shared }
@@ -58,6 +62,7 @@ struct ActiveWorkoutView: View {
                         .padding(.vertical, 10)
                         .background(Color(hex: "#FBBF24"), in: Capsule())
                         .padding(.top, 8)
+                        .padding(.horizontal, 16)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .task(id: message) {
                             try? await Task.sleep(for: .seconds(3))
@@ -85,8 +90,7 @@ struct ActiveWorkoutView: View {
             }
             .confirmationDialog(finishTitle, isPresented: $confirmingFinish, titleVisibility: .visible) {
                 Button(workout?.doneSets == 0 ? "Descartar treino" : "Finalizar", role: workout?.doneSets == 0 ? .destructive : nil) {
-                    _ = model.finish(workoutID)
-                    dismiss()
+                    finish()
                 }
             } message: {
                 Text(finishMessage)
@@ -100,6 +104,30 @@ struct ActiveWorkoutView: View {
                 Text("Todas as séries deste treino serão apagadas.")
             }
         }
+        .onAppear {
+            notes = workout?.notes ?? ""
+            // The screen stays on between sets.
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            saveNotes()
+        }
+    }
+
+    /// Saves the notes while the workout still runs (a finished one saved them already).
+    private func saveNotes() {
+        guard let active = model.active, active.id == workoutID, active.notes != notes else { return }
+        model.updateNotes(workoutID, notes: notes)
+    }
+
+    private func finish() {
+        saveNotes()
+        let kept = model.finish(workoutID)
+        dismiss()
+        if kept {
+            onFinished(workoutID)
+        }
     }
 
     private var finishTitle: String {
@@ -110,9 +138,10 @@ struct ActiveWorkoutView: View {
         guard let workout else { return "" }
         if workout.doneSets == 0 { return "Sem séries feitas, o treino é descartado." }
         let undone = workout.totalSets - workout.doneSets
+        let done = Format.count(workout.doneSets, "série feita", "séries feitas")
         return undone > 0
-            ? "\(workout.doneSets) séries feitas. As \(undone) não marcadas serão removidas."
-            : "\(workout.doneSets) séries, \(Format.volume(workout.volume)) no total."
+            ? "\(done). As não marcadas (\(undone)) serão removidas."
+            : "\(done), \(Format.volume(workout.volume)) no total."
     }
 
     private func content(_ workout: Workout) -> some View {
@@ -124,15 +153,20 @@ struct ActiveWorkoutView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 24)
                 }
-                ForEach(workout.blocks) { block in
+                ForEach(Array(workout.blocks.enumerated()), id: \.element.id) { index, block in
                     BlockCard(
                         block: block,
+                        isFirst: index == 0,
+                        isLast: index == workout.blocks.count - 1,
                         focused: $focused,
                         onUpdate: { set, reps, weight in model.updateSet(set.id, reps: reps, weight: weight) },
                         onDone: { set, done in model.setDone(set, in: block, done) },
                         onAddSet: { model.addSet(workoutID: workoutID, exerciseID: block.exerciseID) },
                         onDeleteSet: { set in model.deleteSet(set.id) },
                         onRemove: { model.removeExercise(block.exerciseID, fromWorkout: workoutID) },
+                        onMove: { offset in
+                            withAnimation { model.moveExercise(block.exerciseID, inWorkout: workoutID, by: offset) }
+                        },
                         onHistory: { historyOf = WorkoutID(id: block.exerciseID) }
                     )
                 }
@@ -146,6 +180,24 @@ struct ActiveWorkoutView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(Color.isletoAccent)
+                TextField("Anotações do treino", text: $notes, axis: .vertical)
+                    .lineLimit(1...5)
+                    .focused($focused, equals: .notes)
+                    .padding(12)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                if workout.totalSets > 0, workout.doneSets == workout.totalSets {
+                    Button {
+                        focused = nil
+                        confirmingFinish = true
+                    } label: {
+                        Label("Finalizar treino", systemImage: "flag.checkered")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.isletoAccent)
+                }
                 Button("Descartar treino", role: .destructive) { confirmingDiscard = true }
                     .font(.subheadline)
                     .padding(.top, 4)
@@ -157,18 +209,24 @@ struct ActiveWorkoutView: View {
     }
 
     private func header(_ workout: Workout) -> some View {
-        HStack(spacing: 0) {
-            stat(title: "Tempo") {
-                Text(workout.startedAt, style: .timer)
+        VStack(spacing: 10) {
+            HStack(spacing: 0) {
+                stat(title: "Tempo") {
+                    Text(workout.startedAt, style: .timer)
+                }
+                Divider().frame(height: 32)
+                stat(title: "Séries") {
+                    Text("\(workout.doneSets)/\(workout.totalSets)")
+                }
+                Divider().frame(height: 32)
+                stat(title: "Volume") {
+                    Text(Format.volume(workout.volume))
+                }
             }
-            Divider().frame(height: 32)
-            stat(title: "Séries") {
-                Text("\(workout.doneSets)/\(workout.totalSets)")
-            }
-            Divider().frame(height: 32)
-            stat(title: "Volume") {
-                Text(Format.volume(workout.volume))
-            }
+            ProgressView(value: workout.progress)
+                .tint(Color.isletoAccent)
+                .padding(.horizontal, 16)
+                .accessibilityLabel("Progresso do treino")
         }
         .padding(.vertical, 12)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
@@ -186,48 +244,81 @@ struct ActiveWorkoutView: View {
     }
 }
 
-/// Which text field has the keyboard: a set's weight or reps.
+/// Which text field has the keyboard: a set's weight or reps, or the workout's notes.
 enum SetField: Hashable {
     case weight(Int64)
     case reps(Int64)
+    case notes
 }
 
 /// One exercise of the workout and its sets.
 private struct BlockCard: View {
     let block: WorkoutBlock
+    let isFirst: Bool
+    let isLast: Bool
     var focused: FocusState<SetField?>.Binding
     let onUpdate: (WorkoutSet, Int, Double) -> Void
     let onDone: (WorkoutSet, Bool) -> Void
     let onAddSet: () -> Void
     let onDeleteSet: (WorkoutSet) -> Void
     let onRemove: () -> Void
+    let onMove: (Int) -> Void
     let onHistory: () -> Void
+
+    /// Muscle, the plan's reps, the record and the rest, in one line.
+    private var details: String {
+        var parts = [block.muscle.label]
+        if !block.targetReps.isEmpty {
+            parts.append("meta \(block.targetReps)")
+        }
+        if let record = block.record, record > 0 {
+            parts.append("recorde \(Format.weight(record))")
+        }
+        parts.append("descanso \(Format.rest(block.restSeconds))")
+        return parts.joined(separator: " · ")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(block.name)
-                        .font(.headline)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(block.muscle.label)
-                        if let record = block.record, record > 0 {
-                            Text("· recorde \(Format.weight(record))")
+                        Text(block.name)
+                            .font(.headline)
+                        if block.isComplete {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color.isletoAccent)
+                                .accessibilityLabel("Concluído")
                         }
-                        Text("· descanso \(Format.rest(block.restSeconds))")
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text(details)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Menu {
                     Button("Histórico", systemImage: "chart.line.uptrend.xyaxis", action: onHistory)
+                    Button("Mover para cima", systemImage: "arrow.up") { onMove(-1) }
+                        .disabled(isFirst)
+                    Button("Mover para baixo", systemImage: "arrow.down") { onMove(1) }
+                        .disabled(isLast)
                     Button("Remover exercício", systemImage: "trash", role: .destructive, action: onRemove)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.headline)
                         .frame(width: 36, height: 28)
                 }
+                .accessibilityLabel("Opções de \(block.name)")
+            }
+            if !block.notes.isEmpty {
+                Label(block.notes, systemImage: "note.text")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if block.progression == .addWeight, !block.isComplete {
+                Label("Você fechou todas as repetições da última vez: aumente a carga.", systemImage: "arrow.up.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.isletoAccent)
             }
             HStack {
                 Text("SÉRIE").frame(width: 40, alignment: .leading)
@@ -266,7 +357,7 @@ private struct BlockCard: View {
 }
 
 /// One set: weight and reps fields, and the done button. The fields keep their own text
-/// while typing; each change is saved.
+/// while typing; each change is saved. A tap on the previous set copies its values.
 private struct SetRow: View {
     let number: Int
     let set: WorkoutSet
@@ -278,17 +369,39 @@ private struct SetRow: View {
     @State private var weightText = ""
     @State private var repsText = ""
 
+    /// A done set heavier than last time, or with more reps at the same weight.
+    private var improved: Bool {
+        guard set.done, let previous else { return false }
+        return set.weight > previous.weight || (set.weight == previous.weight && set.reps > previous.reps)
+    }
+
     var body: some View {
         HStack {
-            Text("\(number)")
-                .font(.subheadline.weight(.bold))
-                .frame(width: 40, alignment: .leading)
-            Text(previous.map { Format.set(reps: $0.reps, weight: $0.weight) } ?? "—")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            HStack(spacing: 2) {
+                Text("\(number)")
+                    .font(.subheadline.weight(.bold))
+                if improved {
+                    Image(systemName: "arrow.up")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.isletoAccent)
+                        .accessibilityLabel("Melhor que da última vez")
+                }
+            }
+            .frame(width: 40, alignment: .leading)
+            Button {
+                copyPrevious()
+            } label: {
+                Text(previous.map { Format.set(reps: $0.reps, weight: $0.weight) } ?? "—")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(previous == nil || set.done)
+            .accessibilityHint("Copia a carga e as repetições da última vez")
             TextField("0", text: $weightText)
                 .keyboardType(.decimalPad)
                 .focused(focused, equals: .weight(set.id))
@@ -296,6 +409,7 @@ private struct SetRow: View {
                 .font(.body.monospacedDigit().weight(.semibold))
                 .frame(width: 70, height: 36)
                 .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("Carga da série \(number), em quilos")
             TextField("0", text: $repsText)
                 .keyboardType(.numberPad)
                 .focused(focused, equals: .reps(set.id))
@@ -303,6 +417,7 @@ private struct SetRow: View {
                 .font(.body.monospacedDigit().weight(.semibold))
                 .frame(width: 56, height: 36)
                 .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("Repetições da série \(number)")
             Button {
                 save()
                 focused.wrappedValue = nil
@@ -326,6 +441,12 @@ private struct SetRow: View {
         }
         .onChange(of: weightText) { _, _ in save() }
         .onChange(of: repsText) { _, _ in save() }
+    }
+
+    private func copyPrevious() {
+        guard let previous else { return }
+        weightText = previous.weight > 0 ? Format.number(previous.weight) : ""
+        repsText = "\(previous.reps)"
     }
 
     private func save() {
